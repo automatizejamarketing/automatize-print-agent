@@ -1,0 +1,12 @@
+{
+  "name": "automatize-print-bench",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "gerar": "node gerar.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "receiptline": "4.0.4"
+  }
+}

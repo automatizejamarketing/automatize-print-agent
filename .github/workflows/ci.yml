@@ -1,0 +1,86 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  bancada:
+    name: Bytes da bancada (Node)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: bench
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm test
+      - run: npm run gerar
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bench-saida
+          path: bench/saida
+
+  go:
+    name: Go (testes e build para Windows)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - run: go vet ./...
+      - run: GOOS=windows GOARCH=amd64 go vet ./...
+      - run: go test ./...
+      - run: GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/imprimir.exe ./cmd/imprimir
+      - uses: actions/upload-artifact@v7
+        with:
+          name: imprimir-exe
+          path: dist/imprimir.exe
+
+  spooler:
+    name: Spooler do Windows (RAW de ponta a ponta)
+    needs: [bancada, go]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: imprimir-exe
+      - uses: actions/download-artifact@v8
+        with:
+          name: bench-saida
+          path: saida
+      # Impressora falsa: driver "Generic / Text Only" gravando num arquivo. O que chegar no
+      # arquivo tem de ser idêntico ao .bin, byte a byte (prova que o RAW passa sem o driver mexer).
+      - name: Instala a impressora falsa
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force C:\bancada | Out-Null
+          Add-PrinterDriver -Name "Generic / Text Only"
+          Add-PrinterPort -Name "C:\bancada\saida.prn"
+          Add-Printer -Name "Bancada RAW" -DriverName "Generic / Text Only" -PortName "C:\bancada\saida.prn"
+      - name: Lista as impressoras
+        run: .\imprimir.exe -lista
+      - name: Imprime a folha de calibração e confere os bytes
+        shell: pwsh
+        run: |
+          .\imprimir.exe -impressora "Bancada RAW" saida\calibracao-80mm.bin
+          $esperado = Get-FileHash saida\calibracao-80mm.bin
+          for ($i = 0; $i -lt 30; $i++) {
+            if ((Test-Path C:\bancada\saida.prn) -and (Get-Item C:\bancada\saida.prn).Length -ge (Get-Item saida\calibracao-80mm.bin).Length) { break }
+            Start-Sleep -Seconds 1
+          }
+          $obtido = Get-FileHash C:\bancada\saida.prn
+          if ($obtido.Hash -ne $esperado.Hash) {
+            Write-Error "bytes diferentes: esperado $($esperado.Hash), obtido $($obtido.Hash)"
+            exit 1
+          }
+          "ok: spooler entregou os bytes idênticos"
