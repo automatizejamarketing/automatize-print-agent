@@ -69,10 +69,16 @@ jobs:
           Add-Printer -Name "Bancada RAW" -DriverName "Generic / Text Only" -PortName "C:\bancada\saida.prn"
       - name: Lista as impressoras
         run: .\imprimir.exe -lista
+      - name: Diagnóstico do driver
+        shell: pwsh
+        run: |
+          Get-Printer -Name "Bancada RAW" | Format-List Name, DriverName, PortName, PrintProcessor, Datatype
+          Get-PrinterDriver -Name "Generic / Text Only" | Format-List Name, MajorVersion, PrintProcessor, ConfigFile
       - name: Imprime a folha de calibração e confere os bytes
         shell: pwsh
         run: |
           .\imprimir.exe -impressora "Bancada RAW" saida\calibracao-80mm.bin
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $esperado = Get-FileHash saida\calibracao-80mm.bin
           for ($i = 0; $i -lt 30; $i++) {
             if ((Test-Path C:\bancada\saida.prn) -and (Get-Item C:\bancada\saida.prn).Length -ge (Get-Item saida\calibracao-80mm.bin).Length) { break }

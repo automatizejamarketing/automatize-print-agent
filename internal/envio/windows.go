@@ -22,8 +22,13 @@ func Windows(nome, documento string, dados []byte) error {
 	}
 	defer p.Close()
 
-	if err := p.StartRawDocument(documento); err != nil {
-		return fmt.Errorf("iniciar documento em %q: %w", nome, err)
+	// Tenta RAW primeiro; drivers v4 (XPS) só aceitam XPS_PASS. Não confiar só no
+	// atributo do driver: o "Generic / Text Only" recusou o tipo escolhido por ele.
+	errRaw := p.StartDocument(documento, "RAW")
+	if errRaw != nil {
+		if errXps := p.StartDocument(documento, "XPS_PASS"); errXps != nil {
+			return fmt.Errorf("iniciar documento em %q: RAW: %v; XPS_PASS: %w", nome, errRaw, errXps)
+		}
 	}
 	if err := p.StartPage(); err != nil {
 		p.EndDocument()
