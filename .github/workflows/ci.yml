@@ -12,18 +12,19 @@ jobs:
   bancada:
     name: Bytes da bancada (Node)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: bench
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - run: npm ci
       - run: npm test
       - run: npm run gerar
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bench-saida
           path: bench/saida
@@ -31,9 +32,10 @@ jobs:
   go:
     name: Go (testes e build para Windows)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
@@ -41,7 +43,7 @@ jobs:
       - run: GOOS=windows GOARCH=amd64 go vet ./...
       - run: go test ./...
       - run: GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/imprimir.exe ./cmd/imprimir
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: imprimir-exe
           path: dist/imprimir.exe
@@ -50,11 +52,12 @@ jobs:
     name: Spooler do Windows (RAW de ponta a ponta)
     needs: [bancada, go]
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: imprimir-exe
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: bench-saida
           path: saida
@@ -68,7 +71,12 @@ jobs:
           Add-PrinterPort -Name "C:\bancada\saida.prn"
           Add-Printer -Name "Bancada RAW" -DriverName "Generic / Text Only" -PortName "C:\bancada\saida.prn"
       - name: Lista as impressoras
-        run: .\imprimir.exe -lista
+        shell: pwsh
+        run: |
+          $lista = .\imprimir.exe -lista
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $lista
+          if (-not ($lista -contains "Bancada RAW")) { Write-Error "a impressora Bancada RAW não apareceu na lista"; exit 1 }
       - name: Diagnóstico do driver
         shell: pwsh
         run: |
@@ -80,10 +88,16 @@ jobs:
           .\imprimir.exe -impressora "Bancada RAW" saida\calibracao-80mm.bin
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $esperado = Get-FileHash saida\calibracao-80mm.bin
-          for ($i = 0; $i -lt 30; $i++) {
-            if ((Test-Path C:\bancada\saida.prn) -and (Get-Item C:\bancada\saida.prn).Length -ge (Get-Item saida\calibracao-80mm.bin).Length) { break }
+          $tamanho = (Get-Item saida\calibracao-80mm.bin).Length
+          # Espera a fila esvaziar e o arquivo chegar ao tamanho: antes disso o spooler ainda
+          # pode estar com ele aberto.
+          $pronto = $false
+          for ($i = 0; $i -lt 60; $i++) {
+            $fila = @(Get-PrintJob -PrinterName "Bancada RAW").Count
+            if ($fila -eq 0 -and (Test-Path C:\bancada\saida.prn) -and (Get-Item C:\bancada\saida.prn).Length -ge $tamanho) { $pronto = $true; break }
             Start-Sleep -Seconds 1
           }
+          if (-not $pronto) { Write-Error "o spooler não terminou em 60 s ($fila job(s) na fila)"; exit 1 }
           $obtido = Get-FileHash C:\bancada\saida.prn
           if ($obtido.Hash -ne $esperado.Hash) {
             Write-Error "bytes diferentes: esperado $($esperado.Hash), obtido $($obtido.Hash)"

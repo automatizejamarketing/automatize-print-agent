@@ -66,8 +66,24 @@ test("o caixa soma itens e entrega", () => {
   assert.ok(documentoCaixa(PEDIDO).includes("^R$ 118,90"));
 });
 
+test("valores do caixa saem inteiros, sem quebrar linha, em 80 mm e 58 mm", () => {
+  const grande = {
+    ...PEDIDO,
+    itens: [{ qtd: 1, nome: "Rodízio completo para a mesa toda com bebidas", precoCentavos: 111190 }],
+  };
+  for (const colunas of [48, 32]) {
+    const b = bytes(documentoCaixa(grande), { cpl: colunas, command: "escpos", encoding: "cp860" });
+    assert.ok(b.includes(Buffer.from("R$ 1.111,90", "latin1")), `item em ${colunas} colunas`);
+    assert.ok(b.includes(Buffer.from("R$ 1.118,90", "latin1")), `total em ${colunas} colunas`);
+  }
+});
+
 test("texto do pedido não vira comando da ReceiptLine", () => {
   assert.equal(escapar('Sem "molho" | extra {x}'), 'Sem \\"molho\\" \\| extra \\{x\\}');
   assert.equal(escapar("---"), "\\---");
   assert.equal(escapar("==="), "\\===");
+  // Quebra de linha começaria outra linha da comanda; espaço junto do `|` muda o alinhamento.
+  assert.equal(escapar(" Rua X, 10\r\nApto 202 "), "Rua X, 10 Apto 202");
+  assert.equal(escapar("sem cebola\n---"), "sem cebola ---");
+  assert.equal(escapar("  ---"), "\\---");
 });

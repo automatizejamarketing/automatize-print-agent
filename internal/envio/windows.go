@@ -4,6 +4,7 @@ package envio
 
 import (
 	"fmt"
+	"io"
 
 	"github.com/alexbrainman/printer"
 )
@@ -30,12 +31,17 @@ func Windows(nome, documento string, dados []byte) error {
 			return fmt.Errorf("iniciar documento em %q: RAW: %v; XPS_PASS: %w", nome, errRaw, errXps)
 		}
 	}
+	// Em erro, EndDocument ainda manda ao spooler o que já foi gravado: a biblioteca não expõe
+	// AbortPrinter. Aceitável na bancada; o agente deve abortar o job (winspool.drv).
 	if err := p.StartPage(); err != nil {
 		p.EndDocument()
 		return fmt.Errorf("iniciar página em %q: %w", nome, err)
 	}
 	for len(dados) > 0 {
 		n, err := p.Write(dados)
+		if err == nil && n == 0 {
+			err = io.ErrShortWrite // o spooler não aceitou nada: evita laço infinito
+		}
 		if err != nil {
 			p.EndPage()
 			p.EndDocument()

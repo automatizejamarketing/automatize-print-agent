@@ -61,9 +61,15 @@ export const PEDIDO = {
 const reais = (centavos) =>
   `R$ ${(centavos / 100).toFixed(2).replace(".", ",").replace(/\B(?=(\d{3})+(?!\d))/g, ".")}`;
 
-// Escapa os caracteres especiais da ReceiptLine em texto vindo do pedido.
+// Escapa os caracteres especiais da ReceiptLine em texto vindo do pedido. Quebras de linha
+// viram espaço (uma quebra começaria outra linha da comanda) e espaços nas pontas somem
+// (espaço junto do `|` muda o alinhamento).
 export function escapar(texto) {
-  return texto.replace(/[\\|{}~_"`^]/g, (c) => `\\${c}`).replace(/^([-=])/, "\\$1");
+  return String(texto)
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[\\|{}~_"`^]/g, (c) => `\\${c}`)
+    .replace(/^([-=])/, "\\$1");
 }
 
 export function documentoProducao(pedido, setor) {
@@ -71,7 +77,7 @@ export function documentoProducao(pedido, setor) {
   if (itens.length === 0) return null;
   const linhas = [
     `^^^#${pedido.numero}`,
-    `^^${setor.toUpperCase()}`,
+    `^^${escapar(setor.toUpperCase())}`,
     `${escapar(pedido.canal)} / ${escapar(pedido.tipo)} / ${pedido.hora}`,
     "-",
   ];
@@ -91,11 +97,16 @@ export function documentoCaixa(pedido) {
     `^^^#${pedido.numero}`,
     `${escapar(pedido.canal)} / ${escapar(pedido.tipo)} / ${pedido.hora}`,
     "-",
+    // Coluna de valor com largura fixa: sem isso as duas colunas dividem o papel ao meio e,
+    // em 58 mm, o nome do item quebra cedo e o valor pode partir no meio.
+    "{w:*,12}",
     ...pedido.itens.map((i) => `|${i.qtd}x ${escapar(i.nome)} | ${reais(i.qtd * i.precoCentavos)}|`),
     "-",
     `|Subtotal | ${reais(subtotal)}|`,
     `|Entrega | ${reais(pedido.taxaEntregaCentavos)}|`,
-    `|^TOTAL | ^${reais(total)}|`,
+    // Altura dupla, largura normal: em largura dupla o total não cabe em 58 mm.
+    `|^^TOTAL | ^^${reais(total)}|`,
+    "{w:auto}",
     "-",
     `|Pagamento: ${escapar(pedido.pagamento)}`,
     `|Cliente: ${escapar(pedido.cliente)}`,

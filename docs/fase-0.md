@@ -21,13 +21,20 @@ nuvem saem certos. Responder, para cada impressora:
 
 ## Preparar
 
-1. Baixe os artefatos `imprimir-exe` e `bench-saida` da última execução do CI (aba Actions).
-   Ou gere localmente: `cd bench && npm ci && npm run gerar`.
+1. Baixe os artefatos `imprimir-exe` e `bench-saida` da última execução do CI (aba Actions) e
+   extraia os dois na mesma pasta, que vai ter o `imprimir.exe` e os `.bin`. Ou gere os `.bin`
+   localmente (`cd bench && npm ci && npm run gerar`) e copie `bench/saida/` para junto do
+   `imprimir.exe`.
 2. No PC com Windows 10 ou 11, instale a impressora com o driver do fabricante e imprima a página
    de teste do Windows.
 3. Se a impressora estiver na rede, fixe o IP dela (no roteador ou na própria impressora).
+4. Confira se a impressora está no modo ESC/POS. A Bematech MP-4200 TH também tem o modo
+   ESC/BEMA: se estiver nele, troque pelo utilitário da Bematech antes do teste, senão a folha sai
+   errada mesmo com os bytes certos.
 
 ## Rodar
+
+Num prompt (`cmd`) aberto na pasta do passo 1:
 
 ```bat
 imprimir.exe -lista
@@ -35,7 +42,9 @@ imprimir.exe -impressora "NOME EXATO DA LISTA" calibracao-80mm.bin
 imprimir.exe -tcp 192.168.0.50:9100 calibracao-80mm.bin
 ```
 
-Use `calibracao-58mm.bin` em impressora de 58 mm. Depois imprima as comandas com a variante
+Use `calibracao-58mm.bin` em impressora de 58 mm. Se a folha travar ou sair lixo a partir de alguma variante (o QR Code é o trecho mais
+sensível), imprima as variantes uma a uma, com `variante-1-escpos-cp860-80mm.bin` até
+`variante-4-generic-cp860-80mm.bin` (ou os `-58mm`). Depois imprima as comandas com a variante
 que acertou (hoje as comandas saem na variante 1; se outra acertar, troque em `gerar.mjs`):
 
 ```bat
