@@ -1,0 +1,5 @@
+node_modules/
+bench/saida/
+dist/
+*.exe
+.DS_Store
