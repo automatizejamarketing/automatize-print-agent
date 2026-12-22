@@ -47,6 +47,40 @@ jobs:
         with:
           name: imprimir-exe
           path: dist/imprimir.exe
+      # Sem janela (windowsgui): o programa fica aberto o dia todo no caixa.
+      - run: GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w -H=windowsgui -X main.versao=$(git describe --tags --always)" -o dist/automatize-impressora.exe ./cmd/automatize-impressora
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: automatize-impressora-exe
+          path: dist/automatize-impressora.exe
+
+  programa:
+    name: Programa no Windows (código, papel, início e troca)
+    needs: go
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: automatize-impressora-exe
+          path: dist
+      - name: Instala a impressora falsa
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force C:\bancada | Out-Null
+          Add-PrinterDriver -Name "Generic / Text Only"
+          Add-PrinterPort -Name "C:\bancada\programa.prn"
+          Add-Printer -Name "Cozinha" -DriverName "Generic / Text Only" -PortName "C:\bancada\programa.prn"
+      - run: go test -v ./e2e
+        shell: pwsh
+        env:
+          PROGRAMA: ${{ github.workspace }}\dist\automatize-impressora.exe
+          IMPRESSORA: Cozinha
+          SAIDA: C:\bancada\programa.prn
 
   spooler:
     name: Spooler do Windows (RAW de ponta a ponta)
