@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -41,7 +42,9 @@ func TestProgramaInteiro(t *testing.T) {
 
 	var trava sync.Mutex
 	var voltas []pedido
+	var tokens []string // o token de cada volta, na mesma ordem
 	entregue := false
+	pareados := 0
 	loja := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		trava.Lock()
 		defer trava.Unlock()
@@ -53,11 +56,10 @@ func TestProgramaInteiro(t *testing.T) {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-			json.NewEncoder(w).Encode(map[string]string{"token": "token-de-teste"})
+			pareados++
+			json.NewEncoder(w).Encode(map[string]string{"token": fmt.Sprintf("token-%d", pareados)})
 		case "/api/impressora/ciclo":
-			if r.Header.Get("Authorization") != "Bearer token-de-teste" {
-				t.Errorf("token errado")
-			}
+			tokens = append(tokens, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 			var p pedido
 			json.NewDecoder(r.Body).Decode(&p)
 			voltas = append(voltas, p)
@@ -120,12 +122,43 @@ func TestProgramaInteiro(t *testing.T) {
 		t.Fatalf("não abre com o Windows: %q", got)
 	}
 
-	// Instalar por cima com o programa aberto: o novo assume.
-	antes := total()
+	// Versão nova com o código errado, duas vezes: a antiga continua imprimindo.
+	b, err := os.ReadFile(programa)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		nova := filepath.Join(t.TempDir(), "nova.exe")
+		// Bytes sobrando no fim não mudam o programa, só o arquivo.
+		if err := os.WriteFile(nova, append(slices.Clone(b), bytes.Repeat([]byte{0}, i+1)...), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := exec.Command(nova, "-servidor", loja.URL, "-codigo", "ERRADO").Run(); err == nil {
+			t.Fatal("código errado devia falhar")
+		}
+		antes := total()
+		ate(t, "a instalação antiga seguir depois do código errado", func() bool { return total() > antes+2 })
+	}
+
+	// Agora com o código certo: a nova assume e a antiga nunca mais fala com a loja.
 	if err := exec.Command(programa, "-servidor", loja.URL, "-codigo", "ABCD-2345").Run(); err != nil {
 		t.Fatalf("instalar por cima: %v", err)
 	}
-	ate(t, "a volta da nova instalação", func() bool { return total() > antes+2 })
+	com := func(token string) int {
+		trava.Lock()
+		defer trava.Unlock()
+		return len(slices.DeleteFunc(slices.Clone(tokens), func(t string) bool { return t != token }))
+	}
+	ate(t, "as voltas da nova instalação", func() bool { return com("token-2") > 4 })
+	trava.Lock()
+	troca := slices.Index(tokens, "token-2")
+	if slices.ContainsFunc(tokens[troca:], func(t string) bool { return t != "token-2" }) {
+		t.Errorf("as duas instalações rodaram juntas: %q", tokens)
+	}
+	if slices.ContainsFunc(tokens[:troca], func(t string) bool { return t != "token-1" }) {
+		t.Errorf("token errado antes da troca: %q", tokens)
+	}
+	trava.Unlock()
 
 	if err := exec.Command(programa, "-desinstalar").Run(); err != nil {
 		t.Fatalf("desinstalar: %v", err)

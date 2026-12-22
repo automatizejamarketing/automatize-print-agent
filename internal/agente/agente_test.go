@@ -125,8 +125,8 @@ func TestImpressoraParadaAvisaENaoPrendeAsOutras(t *testing.T) {
 		}
 		return nil
 	})
-	if _, err := rodar(t, a, l, 1); err != nil || tentativas != 1 {
-		t.Fatalf("tentou %d vezes: %v", tentativas, err)
+	if espera, err := rodar(t, a, l, 1); err != nil || tentativas != 1 || espera != esperaFalha {
+		t.Fatalf("tentou %d vezes, espera %v: %v", tentativas, espera, err)
 	}
 	// A que falhou pode voltar: aí imprime.
 	if _, err := rodar(t, a, l, 2); err != nil || tentativas != 2 {
@@ -137,6 +137,78 @@ func TestImpressoraParadaAvisaENaoPrendeAsOutras(t *testing.T) {
 	}
 	if got := l.recebidos[2].Resultados; len(got) != 1 || !got[0].OK {
 		t.Fatalf("nova tentativa não confirmada: %+v", got)
+	}
+}
+
+func TestFalhaRapidaNaoGastaAsTentativasDeUmaVez(t *testing.T) {
+	l := novaLoja(t, comandas("a"), comandas("a"), comandas("a"), comandas("a"), comandas("a"))
+	saiu := false
+	a := novoAgente(func(string, string, []byte) error {
+		if saiu {
+			return nil
+		}
+		return errors.New("conexão recusada")
+	})
+	for i, certa := range []time.Duration{esperaFalha, esperaFalhaMax, esperaFalhaMax} {
+		if espera, err := rodar(t, a, l, 1); espera != certa || err != nil {
+			t.Fatalf("volta %d: esperou %v, devia %v (%v)", i, espera, certa, err)
+		}
+	}
+	saiu = true
+	if espera, err := rodar(t, a, l, 1); espera != 0 || err != nil {
+		t.Fatalf("impresso confirma na hora: %v %v", espera, err)
+	}
+	if a.falhas != 0 {
+		t.Fatalf("a impressora voltou e ainda conta %d falhas", a.falhas)
+	}
+}
+
+func TestComandaEstragadaNaoSeguraAsOutras(t *testing.T) {
+	l := novaLoja(t, func(w http.ResponseWriter) {
+		io.WriteString(w, `{"printer":"POS-80","jobs":[{"id":"vazia","data":""},{"id":"ruim","data":"***"},{"id":"boa","data":"cGFwZWw="}],"waitSeconds":3}`)
+	}, comandas())
+	vezes := 0
+	a := novoAgente(func(string, string, []byte) error { vezes++; return nil })
+	if espera, err := rodar(t, a, l, 1); espera != 0 || err != nil || vezes != 1 {
+		t.Fatalf("%v %v, imprimiu %d vezes", espera, err, vezes)
+	}
+	if _, err := rodar(t, a, l, 1); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.recebidos[1].Resultados; len(got) != 3 || got[0].OK || got[1].OK || !got[2].OK {
+		t.Fatalf("resultado errado: %+v", got)
+	}
+}
+
+func TestNomeForaDoLimiteNaoVai(t *testing.T) {
+	l := novaLoja(t, comandas())
+	a := novoAgente(nil)
+	a.Impressoras = func() []string { return []string{"", "  ", strings.Repeat("x", 201), "POS-80"} }
+	if _, err := rodar(t, a, l, 1); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.recebidos[0].Impressoras; len(got) != 1 || got[0] != "POS-80" {
+		t.Fatalf("lista errada: %q", got)
+	}
+}
+
+func TestTokenNaoSegueRedirecionamentoNemHTTP(t *testing.T) {
+	outra := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("seguiu o redirecionamento")
+	}))
+	defer outra.Close()
+	l := novaLoja(t, func(w http.ResponseWriter) {
+		w.Header().Set("Location", outra.URL)
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	})
+	if _, err := rodar(t, novoAgente(nil), l, 1); err == nil {
+		t.Fatal("redirecionamento não é resposta da loja")
+	}
+	if _, err := novoAgente(nil).Volta(t.Context(), "http://loja.example", "token-da-loja"); err == nil {
+		t.Fatal("aceitou HTTP")
+	}
+	if _, err := Parear(t.Context(), "http://loja.example", "ABCD-2345", "CAIXA"); err == nil {
+		t.Fatal("pareou por HTTP")
 	}
 }
 
@@ -172,6 +244,7 @@ func TestServidorSoPorHTTPS(t *testing.T) {
 		"http://127.0.0.1:3000":                    true,
 		"http://www.automatizemarketing.com":       false,
 		"www.automatizemarketing.com":              false,
+		"https://:443":                             false,
 	} {
 		if _, err := Servidor(endereco); (err == nil) != certo {
 			t.Errorf("%s: %v", endereco, err)

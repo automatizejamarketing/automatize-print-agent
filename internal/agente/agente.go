@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -25,7 +26,16 @@ const (
 	maxImpressos = 200
 	esperaMinima = time.Second
 	esperaMaxima = time.Minute
+	// A loja desiste da comanda na terceira falha: estas esperas dão tempo de trocar o papel ou
+	// religar o cabo, e ainda cabem nos 45 s sem notícia em que a tela mostra o computador ligado.
+	esperaFalha    = 10 * time.Second
+	esperaFalhaMax = 20 * time.Second
+	// Limites da loja: um nome fora deles faria ela recusar a volta inteira.
+	maxImpressoras = 50
+	maxNome        = 200
 )
+
+var errIncompleta = errors.New("a comanda chegou incompleta")
 
 type resultado struct {
 	ID   string `json:"id"`
@@ -58,6 +68,8 @@ type Agente struct {
 	pendentes []resultado
 	// Já saíram no papel: se a nuvem mandar de novo porque não ouviu a resposta, só confirma.
 	impressos []string
+	// Voltas seguidas em que a impressora não respondeu.
+	falhas int
 }
 
 // Servidor confere o endereço: token e comanda só andam por HTTPS, menos em teste local.
@@ -67,7 +79,7 @@ func Servidor(endereco string) (string, error) {
 		return "", err
 	}
 	local := u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost"
-	if u.Host == "" || (u.Scheme != "https" && !(u.Scheme == "http" && local)) {
+	if u.Hostname() == "" || (u.Scheme != "https" && !(u.Scheme == "http" && local)) {
 		return "", fmt.Errorf("endereço inválido: %q", endereco)
 	}
 	return u.Scheme + "://" + u.Host, nil
@@ -77,6 +89,10 @@ func Servidor(endereco string) (string, error) {
 func Parear(ctx context.Context, servidor, codigo, nome string) (string, error) {
 	var r struct {
 		Token string `json:"token"`
+	}
+	servidor, err := Servidor(servidor)
+	if err != nil {
+		return "", err
 	}
 	if _, err := postar(ctx, servidor+"/api/impressora/parear", "", map[string]string{"code": codigo, "name": nome}, &r); err != nil {
 		return "", err
@@ -89,10 +105,12 @@ func Parear(ctx context.Context, servidor, codigo, nome string) (string, error) 
 
 // Volta faz uma rodada e diz quanto esperar até a próxima.
 func (a *Agente) Volta(ctx context.Context, servidor, token string) (time.Duration, error) {
-	pedido := volta{Versao: a.Versao, Impressoras: a.Impressoras(), Resultados: a.pendentes}
-	if pedido.Impressoras == nil {
-		pedido.Impressoras = []string{}
+	// Confere de novo: o endereço vem do arquivo, e o token vai junto.
+	servidor, err := Servidor(servidor)
+	if err != nil {
+		return esperaMaxima, err
 	}
+	pedido := volta{Versao: a.Versao, Impressoras: aceitas(a.Impressoras()), Resultados: a.pendentes}
 	if pedido.Resultados == nil {
 		pedido.Resultados = []resultado{}
 	}
@@ -117,11 +135,16 @@ func (a *Agente) Volta(ctx context.Context, servidor, token string) (time.Durati
 			continue
 		}
 		// A primeira que não sai já diz que a impressora parou: não prende a volta nas outras.
-		if falha == nil {
-			falha = a.imprimir(r.Impressora, c.ID, c.Dados)
+		erro := falha
+		if erro == nil {
+			erro = a.imprimir(r.Impressora, c.ID, c.Dados)
 		}
-		if falha != nil {
-			a.pendentes = append(a.pendentes, resultado{ID: c.ID, Erro: cortar(falha.Error(), 300)})
+		if erro != nil {
+			// Comanda estragada é problema só dela: as outras ainda podem sair.
+			if !errors.Is(erro, errIncompleta) {
+				falha = erro
+			}
+			a.pendentes = append(a.pendentes, resultado{ID: c.ID, Erro: cortar(erro.Error(), 300)})
 			continue
 		}
 		a.impressos = append(a.impressos, c.ID)
@@ -130,7 +153,12 @@ func (a *Agente) Volta(ctx context.Context, servidor, token string) (time.Durati
 		}
 		a.pendentes = append(a.pendentes, resultado{ID: c.ID, OK: true})
 	}
+	if falha != nil {
+		a.falhas++
+		return min(time.Duration(a.falhas)*esperaFalha, esperaFalhaMax), nil
+	}
 	if len(a.pendentes) > 0 {
+		a.falhas = 0
 		return 0, nil
 	}
 	return min(max(time.Duration(r.Espera*float64(time.Second)), esperaMinima), esperaMaxima), nil
@@ -139,7 +167,8 @@ func (a *Agente) Volta(ctx context.Context, servidor, token string) (time.Durati
 func (a *Agente) imprimir(impressora, id, dados string) error {
 	b, err := base64.StdEncoding.DecodeString(dados)
 	if err != nil || len(b) == 0 {
-		return errors.New("a comanda chegou incompleta")
+		a.Log.Printf("comanda %s: %v", id, errIncompleta)
+		return errIncompleta
 	}
 	if err := a.Imprimir(impressora, "Comanda Automatize", b); err != nil {
 		a.Log.Printf("comanda %s não saiu em %q: %v", id, impressora, err)
@@ -149,6 +178,16 @@ func (a *Agente) imprimir(impressora, id, dados string) error {
 	return nil
 }
 
+func aceitas(nomes []string) []string {
+	saida := []string{}
+	for _, nome := range nomes {
+		if strings.TrimSpace(nome) != "" && len([]rune(nome)) <= maxNome && len(saida) < maxImpressoras {
+			saida = append(saida, nome)
+		}
+	}
+	return saida
+}
+
 func cortar(s string, limite int) string {
 	if r := []rune(s); len(r) > limite {
 		return string(r[:limite])
@@ -156,7 +195,11 @@ func cortar(s string, limite int) string {
 	return s
 }
 
-var cliente = &http.Client{Timeout: 30 * time.Second}
+// Não segue redirecionamento: ele poderia levar a comanda e o token para fora do HTTPS conferido.
+var cliente = &http.Client{
+	Timeout:       30 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
 
 func postar(ctx context.Context, endereco, token string, corpo, saida any) (int, error) {
 	b, err := json.Marshal(corpo)

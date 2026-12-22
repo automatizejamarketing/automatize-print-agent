@@ -38,3 +38,18 @@ func TestImprimirNaRedePeloNome(t *testing.T) {
 		t.Fatalf("a impressora recebeu %q", got)
 	}
 }
+
+func TestEnderecoRede(t *testing.T) {
+	for texto, certo := range map[string]string{
+		"192.168.0.50":       "192.168.0.50:9100",
+		"192.168.0.50:9101":  "192.168.0.50:9101",
+		"192.168.0.50:0":     "",
+		"192.168.0.50:99999": "",
+		"192.168.0":          "",
+		"cozinha:9100":       "",
+	} {
+		if got, err := EnderecoRede(texto); got != certo || (err == nil) != (certo != "") {
+			t.Errorf("%s: %q %v", texto, got, err)
+		}
+	}
+}

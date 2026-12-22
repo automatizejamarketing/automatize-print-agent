@@ -3,6 +3,8 @@
 package main
 
 import (
+	"bytes"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -62,9 +64,17 @@ func copiarPrograma(pasta string) (string, error) {
 	if err := os.MkdirAll(pasta, 0o700); err != nil {
 		return "", err
 	}
+	// Já é este programa: um código errado não pode mexer no que está imprimindo.
+	if atual, err := os.ReadFile(destino); err == nil && bytes.Equal(atual, b) {
+		return destino, nil
+	}
+	// Os que ainda estão abertos não se apagam; ficam para a próxima.
+	velhos, _ := filepath.Glob(destino + "*.velho")
+	for _, velho := range velhos {
+		os.Remove(velho)
+	}
 	// O Windows não deixa gravar por cima de um programa aberto, mas deixa trocar o nome dele.
-	velho := destino + ".velho"
-	os.Remove(velho)
+	velho := destino + "." + rand.Text() + ".velho"
 	if err := os.Rename(destino, velho); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
@@ -112,18 +122,24 @@ func unicoNoComputador() (func(), error) {
 	runtime.LockOSThread()
 	h, err := windows.CreateMutex(nil, false, nome)
 	if h == 0 {
+		runtime.UnlockOSThread()
 		return nil, err
+	}
+	fechar := func() {
+		windows.CloseHandle(h)
+		runtime.UnlockOSThread()
 	}
 	evento, err := windows.WaitForSingleObject(h, esperaTroca)
 	if err != nil {
+		fechar()
 		return nil, err
 	}
 	if evento != windows.WAIT_OBJECT_0 && evento != windows.WAIT_ABANDONED {
-		windows.CloseHandle(h)
+		fechar()
 		return nil, errors.New("o programa já está aberto")
 	}
 	return func() {
 		windows.ReleaseMutex(h)
-		windows.CloseHandle(h)
+		fechar()
 	}, nil
 }

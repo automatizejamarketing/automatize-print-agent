@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // Config é o que fica em config.json. O token só busca comandas desta loja.
@@ -50,9 +51,22 @@ func Gravar(pasta string, c Config) error {
 	if err != nil {
 		return err
 	}
-	novo := filepath.Join(pasta, "config.json.novo")
-	if err := os.WriteFile(novo, b, 0o600); err != nil {
+	// Nome próprio: duas janelas abertas não escrevem no mesmo rascunho.
+	novo, err := os.CreateTemp(pasta, "config-*.novo")
+	if err != nil {
 		return err
 	}
-	return os.Rename(novo, filepath.Join(pasta, "config.json"))
+	defer os.Remove(novo.Name())
+	_, err = novo.Write(b)
+	if err := errors.Join(err, novo.Close()); err != nil {
+		return err
+	}
+	// O Windows recusa a troca enquanto o programa em segundo plano lê o arquivo.
+	for tentativa := 0; ; tentativa++ {
+		err = os.Rename(novo.Name(), filepath.Join(pasta, "config.json"))
+		if err == nil || tentativa == 20 {
+			return err
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }

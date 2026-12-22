@@ -17,7 +17,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -173,12 +172,9 @@ func ligar(pasta, servidor, codigo string) error {
 }
 
 func acrescentarRede(pasta, endereco string) error {
-	if _, _, err := net.SplitHostPort(endereco); err != nil {
-		endereco = net.JoinHostPort(endereco, "9100")
-	}
-	host, _, err := net.SplitHostPort(endereco)
-	if err != nil || net.ParseIP(host) == nil {
-		return errors.New("o IP tem este formato: 192.168.0.50")
+	endereco, err := envio.EnderecoRede(endereco)
+	if err != nil {
+		return err
 	}
 	c, err := config.Ler(pasta)
 	if err != nil {
@@ -247,7 +243,7 @@ func imprimir(pasta string, registro *log.Logger) error {
 				registro.Print("conexão com a loja voltou")
 			}
 			falhas, ultimoErro = 0, ""
-			time.Sleep(espera)
+			dormir(espera, pasta, inicial.Instancia)
 			continue
 		}
 		// A mesma falha repetida entra uma vez no log.
@@ -256,6 +252,16 @@ func imprimir(pasta string, registro *log.Logger) error {
 			registro.Print(err)
 		}
 		// Internet que volta tem de voltar a imprimir logo: no máximo 15 s entre tentativas.
-		time.Sleep(max(espera, min(time.Duration(falhas)*3*time.Second, 15*time.Second)))
+		dormir(max(espera, min(time.Duration(falhas)*3*time.Second, 15*time.Second)), pasta, inicial.Instancia)
+	}
+}
+
+// dormir acorda antes se houver outra instalação: ela está esperando este programa sair.
+func dormir(espera time.Duration, pasta, instancia string) {
+	for fim := time.Now().Add(espera); time.Now().Before(fim); {
+		time.Sleep(min(time.Until(fim), time.Second))
+		if c, err := config.Ler(pasta); err == nil && c.Instancia != instancia {
+			return
+		}
 	}
 }

@@ -75,6 +75,16 @@ jobs:
           Add-PrinterDriver -Name "Generic / Text Only"
           Add-PrinterPort -Name "C:\bancada\programa.prn"
           Add-Printer -Name "Cozinha" -DriverName "Generic / Text Only" -PortName "C:\bancada\programa.prn"
+          Add-PrinterPort -Name "C:\bancada\rapida.prn"
+          Add-Printer -Name "Rapida" -DriverName "Generic / Text Only" -PortName "C:\bancada\rapida.prn"
+          Add-Printer -Name "Pausada" -DriverName "Generic / Text Only" -PortName "C:\bancada\rapida.prn"
+          $pausa = Get-CimInstance Win32_Printer -Filter "Name='Pausada'" | Invoke-CimMethod -MethodName Pause
+          if ($pausa.ReturnValue -ne 0) { Write-Error "não pausou: $($pausa.ReturnValue)"; exit 1 }
+      - run: go test -v ./internal/...
+        shell: pwsh
+        env:
+          IMPRESSORA: Rapida
+          PAUSADA: Pausada
       - run: go test -v ./e2e
         shell: pwsh
         env:

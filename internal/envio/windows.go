@@ -19,7 +19,9 @@ const esperaPapel = 15 * time.Second
 
 const (
 	jobControlDelete  = 5
+	jobStatusDeleting = 0x4
 	jobStatusPrinted  = 0x80
+	jobStatusDeleted  = 0x100
 	jobStatusComplete = 0x1000
 )
 
@@ -37,6 +39,7 @@ var (
 	procSetJob       = winspool.NewProc("SetJobW")
 	errSemPapel      = errors.New("a impressora não respondeu: confira se está ligada, com papel e com o cabo ligado")
 	errSpoolerParado = errors.New("o Windows não aceitou a comanda")
+	errCancelada     = errors.New("a comanda foi cancelada na fila do Windows")
 )
 
 type docInfo1 struct {
@@ -141,11 +144,15 @@ func gravar(h windows.Handle, dados []byte) error {
 
 // esperar acompanha o documento até ele deixar a fila do Windows. Se não sair a tempo, tira
 // da fila: senão a comanda velha sairia quando ligassem a impressora, junto da nova tentativa.
+// Só vale como impressa se o Windows disser: na dúvida, uma comanda repetida é melhor que uma perdida.
 func esperar(h windows.Handle, job uint32) error {
 	for fim := time.Now().Add(esperaPapel); ; time.Sleep(200 * time.Millisecond) {
-		status, naFila := situacao(h, job)
-		if !naFila || status&(jobStatusPrinted|jobStatusComplete) != 0 {
+		status, saiu := situacao(h, job)
+		if saiu || status&(jobStatusPrinted|jobStatusComplete) != 0 {
 			return nil
+		}
+		if status&(jobStatusDeleting|jobStatusDeleted) != 0 {
+			return errCancelada
 		}
 		if time.Now().After(fim) {
 			procSetJob.Call(uintptr(h), uintptr(job), 0, 0, jobControlDelete)
@@ -154,17 +161,19 @@ func esperar(h windows.Handle, job uint32) error {
 	}
 }
 
-func situacao(h windows.Handle, job uint32) (status uint32, naFila bool) {
+// situacao só diz que o documento saiu da fila quando o Windows não o conhece mais. Outro erro,
+// como o spooler reiniciando, não prova nada: fica sem status e quem espera pergunta de novo.
+func situacao(h windows.Handle, job uint32) (status uint32, saiu bool) {
 	// uint64 garante o alinhamento da estrutura.
 	buffer := make([]uint64, 256)
 	for range 3 {
 		var precisa uint32
 		r, _, err := procGetJob.Call(uintptr(h), uintptr(job), 1, uintptr(unsafe.Pointer(&buffer[0])), uintptr(len(buffer)*8), uintptr(unsafe.Pointer(&precisa)))
 		if r != 0 {
-			return (*jobInfo1)(unsafe.Pointer(&buffer[0])).status, true
+			return (*jobInfo1)(unsafe.Pointer(&buffer[0])).status, false
 		}
 		if !errors.Is(err, windows.ERROR_INSUFFICIENT_BUFFER) {
-			return 0, false
+			return 0, errors.Is(err, windows.ERROR_INVALID_PARAMETER)
 		}
 		buffer = make([]uint64, precisa/8+1)
 	}
